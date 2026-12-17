@@ -1,0 +1,8 @@
+# Contexte de construction des images (racine du monorepo). Jamais de secrets ni d'environnement local dans une image.
+**/.env
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+.git

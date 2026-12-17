@@ -1,0 +1,263 @@
+# Stack de DEV du monorepo IA.
+#
+#   cp .env.example .env                          # identifiants de dev
+#   docker compose up -d                          # infrastructure seule : RabbitMQ, Qdrant, MySQL (passerelle et services
+#                                                 # lancés sur la machine avec uv run)
+#   docker compose --profile app up -d --build    # + Ollama, passerelle, indexation et chat RAG en conteneurs
+#                                                 # (API testables directement : 8000, 8001, 8002)
+#   docker compose --profile ollama up -d         # Ollama en conteneur seul
+#
+# Les ports ne sont exposés que sur 127.0.0.1 : rien n'est accessible depuis le réseau.
+# Les modèles (Ollama en dev, vLLM en prod) sont joints à l'adresse LLM_BASE_URL / EMBEDDINGS_BASE_URL du .env,
+# par défaut l'Ollama du conteneur (http://ollama:11434/v1). Les conteneurs ne peuvent pas joindre un Ollama installé
+# sur la machine (il n'écoute que sur 127.0.0.1, et le pare-feu bloque le trafic des conteneurs vers la machine).
+
+name: osep-ia
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.1-management
+    hostname: rabbitmq  # nom de nœud stable : les données du volume restent valides d'un redémarrage à l'autre
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?définir RABBITMQ_USER dans .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?définir RABBITMQ_PASSWORD dans .env}
+      # Cookie Erlang passé en argument : sur la machine de dev, la lecture de
+      # /var/lib/rabbitmq/.erlang.cookie échoue en eacces.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -setcookie ${RABBITMQ_ERLANG_COOKIE:-osepiadev}
+      RABBITMQ_CTL_ERL_ARGS: -setcookie ${RABBITMQ_ERLANG_COOKIE:-osepiadev}
+    ports:
+      - "127.0.0.1:5672:5672"    # AMQP
+      - "127.0.0.1:15672:15672"  # interface de gestion (http://localhost:15672)
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    environment:
+      # Vide en dev = pas d'authentification. En prod : une clé obligatoire.
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT__TELEMETRY_DISABLED: "true"  # aucune télémétrie envoyée à l'extérieur
+    ports:
+      - "127.0.0.1:6333:6333"  # HTTP (tableau de bord : http://localhost:6333/dashboard)
+      - "127.0.0.1:6334:6334"  # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/6333"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  mysql:
+    # Serveur MySQL de DEV : un schéma par service propriétaire de données (aujourd'hui `rag` : conversations du
+    # chat, tables créées par le service), chacun avec son utilisateur limité à son schéma (docker/mysql/init).
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?définir MYSQL_ROOT_PASSWORD dans .env}
+      MYSQL_DATABASE: rag
+      MYSQL_RAG_PASSWORD: ${MYSQL_RAG_PASSWORD:?définir MYSQL_RAG_PASSWORD dans .env}
+    ports:
+      - "127.0.0.1:3306:3306"  # mode uv run
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro  # première création du volume seulement
+    healthcheck:
+      # Sain une fois le vrai serveur démarré en TCP (pendant l'initialisation, il n'écoute que sur le socket).
+      # mysqladmin ping réussit même sans identifiants (« Access denied » prouve que le serveur répond).
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.40.16
+    profiles: ["ollama", "app"]  # démarre avec les applications ; inutile pour le dev avec uv run (Ollama de la machine)
+    ports:
+      - "127.0.0.1:11435:11434"  # 11435 sur la machine : le 11434 est pris par l'Ollama installé nativement
+    volumes:
+      - ollama_data:/root/.ollama  # modèles : docker compose exec ollama ollama pull bge-m3 (une seule fois)
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"  # garde les modèles en mémoire (évite les chargements à froid)
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  # --- Applications (profil « app ») : images construites depuis la racine du monorepo ---
+
+  llm-gateway:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: llm-gateway/Dockerfile
+    image: osep-ia/llm-gateway:dev
+    environment:
+      RABBITMQ__HOST: rabbitmq
+      RABBITMQ__USERNAME: ${RABBITMQ_USER:?définir RABBITMQ_USER dans .env}
+      RABBITMQ__PASSWORD: ${RABBITMQ_PASSWORD:?définir RABBITMQ_PASSWORD dans .env}
+      # Verrous du LLM externe (chat RAG) : les modèles sont configurés dans les services, pas ici
+      EXTERNAL_LLM__ENABLED: ${EXTERNAL_LLM_ENABLED:-false}
+      EXTERNAL_LLM__ALLOW_DOCUMENT_CONTEXT: ${EXTERNAL_LLM_ALLOW_DOCUMENT_CONTEXT:-false}
+      # Services HTTP de l'annuaire (llm-gateway/services.yaml), joints sur le réseau de docker compose, avec leur
+      # jeton (le même que celui du service)
+      RAG__URL: http://rag:8001
+      RAG__API_KEY: ${RAG_API_KEY:-}
+      REPORTING__URL: http://reporting:8003
+      REPORTING__API_KEY: ${REPORTING_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:8000:8000"  # API : http://localhost:8000/docs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      # Garde-fou de souveraineté au démarrage : l'hôte de chaque service de l'annuaire doit se résoudre
+      rag:
+        condition: service_healthy
+      reporting:
+        condition: service_healthy
+    restart: unless-stopped
+
+  indexation:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/indexation/Dockerfile
+    image: osep-ia/indexation:dev
+    # API HTTP (indexation d'un document, recherche) et consommateur de la file, dans un seul processus
+    environment:
+      SERVER__HOST: 0.0.0.0
+      # Jeton de l'API, partagé avec le service rag (sa recherche)
+      SERVER__API_KEY: ${SEARCH_API_KEY:-}
+      RABBITMQ__HOST: rabbitmq
+      RABBITMQ__USERNAME: ${RABBITMQ_USER:?définir RABBITMQ_USER dans .env}
+      RABBITMQ__PASSWORD: ${RABBITMQ_PASSWORD:?définir RABBITMQ_PASSWORD dans .env}
+      # Modèle d'embeddings du service (extraits et questions de la recherche)
+      EMBEDDINGS__BASE_URL: ${EMBEDDINGS_BASE_URL:-http://ollama:11434/v1}
+      EMBEDDINGS__MODEL: ${EMBEDDINGS_MODEL:-bge-m3}
+      EMBEDDINGS__DIMENSION: ${EMBEDDINGS_DIMENSION:-1024}
+      STORAGE__DRIVER: ${STORAGE_DRIVER:-local}
+      STORAGE__S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE__S3_REGION: ${STORAGE_S3_REGION:-garage}
+      STORAGE__S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE__S3_ACCESS_KEY: ${STORAGE_S3_ACCESS_KEY:-}
+      STORAGE__S3_SECRET_KEY: ${STORAGE_S3_SECRET_KEY:-}
+      # Base de l'application (table document, lecture seule) : même base et même utilisateur que le service de
+      # rapports (MySQL du réseau externe kplan_default, désigné par le nom de son conteneur)
+      OSEP_DB__HOST: ${OSEP_DB_HOST:-kplan-mysql-1}
+      OSEP_DB__PORT: ${OSEP_DB_PORT:-3306}
+      OSEP_DB__USERNAME: ${OSEP_DB_USER:-reporting}
+      OSEP_DB__PASSWORD: ${OSEP_DB_PASSWORD:-}
+      OSEP_DB__DATABASE: ${OSEP_DB_NAME:-kplan}
+      OBJECT_TYPES: '${INDEXATION_OBJECT_TYPES:-{"project":"project","program":"program"}}'
+      QDRANT__URL: http://qdrant:6333
+      QDRANT__API_KEY: ${QDRANT_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:8002:8002"  # API : http://localhost:8002/docs (jeton SEARCH_API_KEY, aucun s'il est vide)
+    volumes:
+      - documents_data:/var/lib/osep/documents:ro  # stockage local des fichiers (STORAGE_DRIVER=local), en lecture seule
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    stop_grace_period: 2m  # laisse finir l'indexation en cours après SIGTERM (au-delà, le message revient dans la file)
+    restart: unless-stopped
+    networks: [default, kplan]
+
+  rag:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/rag/Dockerfile
+    image: osep-ia/rag:dev
+    # API HTTP (port 8001), appelée par la passerelle ou directement (jeton RAG_API_KEY, aucun s'il est vide)
+    environment:
+      SERVER__HOST: 0.0.0.0
+      SERVER__API_KEY: ${RAG_API_KEY:-}
+      # Modèles de génération du service
+      LOCAL_LLM__BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      LOCAL_LLM__MODEL: ${LOCAL_LLM_MODEL:-qwen3.5:2b}
+      EXTERNAL_LLM__BASE_URL: ${EXTERNAL_LLM_BASE_URL:-}
+      EXTERNAL_LLM__MODEL: ${EXTERNAL_LLM_MODEL:-}
+      EXTERNAL_LLM__API_KEY: ${EXTERNAL_LLM_API_KEY:-}  # utilisée seulement si la passerelle permet l'externe
+      # Recherche : API du service d'indexation (seul propriétaire de l'index), jeton partagé
+      SEARCH__URL: http://indexation:8002
+      SEARCH__API_KEY: ${SEARCH_API_KEY:-}
+      # Schéma MySQL du service : conversations (tables chat_conversation et chat_message, créées au démarrage)
+      MYSQL__HOST: mysql
+      MYSQL__USERNAME: rag
+      MYSQL__PASSWORD: ${MYSQL_RAG_PASSWORD:?définir MYSQL_RAG_PASSWORD dans .env}
+      MYSQL__DATABASE: rag
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      # Garde-fou de souveraineté au démarrage : l'hôte de la recherche doit se résoudre
+      indexation:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8001"  # API : http://localhost:8001/docs
+    stop_grace_period: 1m  # laisse finir les réponses en cours après SIGTERM
+    restart: unless-stopped
+
+  reporting:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/reporting/Dockerfile
+    image: osep-ia/reporting:dev
+    # API HTTP synchrone (port 8003) : points d'attention, rapports et synthèses rédigés par le LLM interne, à partir
+    # de la base de l'application OSEP lue en lecture seule : MySQL du réseau externe kplan_default. Hôte désigné par le
+    # nom du conteneur : son alias « mysql » sur ce réseau est aussi le nom de notre service mysql (réseau default).
+    environment:
+      SERVER__HOST: 0.0.0.0
+      SERVER__API_KEY: ${REPORTING_API_KEY:-}
+      OSEP_DB__HOST: ${OSEP_DB_HOST:-kplan-mysql-1}
+      OSEP_DB__PORT: ${OSEP_DB_PORT:-3306}
+      OSEP_DB__USERNAME: ${OSEP_DB_USER:-reporting}
+      OSEP_DB__PASSWORD: ${OSEP_DB_PASSWORD:-}
+      OSEP_DB__DATABASE: ${OSEP_DB_NAME:-kplan}
+      STATUS_LABELS: ${REPORTING_STATUS_LABELS:-{}}
+      LLM__BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      LLM__MODEL: ${REPORTING_LLM_MODEL:-qwen3.5:2b}
+      # reasoning_effort des rapports (moyen) et de la synthèse (faible) ; « none » conseillé sur CPU
+      LLM__EFFORT_MEDIUM: ${REPORTING_EFFORT_MEDIUM-medium}
+      LLM__EFFORT_LOW: ${REPORTING_EFFORT_LOW-low}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8003:8003"  # API : http://localhost:8003/docs
+    stop_grace_period: 1m  # laisse finir les rédactions en cours après SIGTERM
+    restart: unless-stopped
+    networks: [default, kplan]
+
+networks:
+  kplan:
+    external: true
+    name: kplan_default
+
+volumes:
+  rabbitmq_data:
+  mysql_data:
+  documents_data:
+  qdrant_data:
+  ollama_data:

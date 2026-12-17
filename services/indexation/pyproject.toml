@@ -1,0 +1,37 @@
+[project]
+name = "indexation"
+version = "0.1.0"
+description = "Micro-service d'indexation (API HTTP et file RabbitMQ) : télécharge le document, extrait, découpe, calcule les embeddings (modèle local) et alimente Qdrant, dont il est le seul propriétaire (recherche)"
+requires-python = ">=3.12"
+dependencies = [
+    "aio-pika>=10.2.3",
+    "aiomysql>=0.3.2",  # lecture de la table document de la base OSEP (indexation.documents)
+    "boto3>=1.44.11",
+    "fastapi>=0.165.0",
+    "httpx>=0.28.1",
+    "langchain-text-splitters>=1.2.0",
+    "openpyxl>=3.1.5",
+    "pydantic-settings>=2.16.3",
+    "python-docx>=1.2.0",
+    "python-pptx>=1.0.2",
+    "qdrant-client>=1.20.0",
+    "uvicorn>=0.54.0",
+    "xlrd>=2.0.2",
+]
+
+[project.scripts]
+indexation = "indexation.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/indexation"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

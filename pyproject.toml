@@ -1,0 +1,4 @@
+# Espace de travail uv du monorepo : un seul environnement et un seul uv.lock pour tous les membres.
+# Chaque membre garde son propre pyproject.toml, ses dépendances et son Dockerfile.
+[tool.uv.workspace]
+members = ["llm-gateway", "services/*"]

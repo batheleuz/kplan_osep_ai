@@ -1,0 +1,78 @@
+# Annuaire des services de la passerelle : chaque demande `POST /v1/tasks` est routée d'après son champ `task`, sans
+# que la passerelle connaisse les services. Ajouter un service ou un endpoint = le déclarer ici (aucun code). Seules
+# les tâches déclarées sont acceptées (liste blanche) ; le client ne fournit jamais d'adresse ni de chemin.
+#
+# Valeurs "${VAR}" ou "${VAR:-défaut}" : lues dans l'environnement, puis dans le .env de la passerelle.
+#
+# services.<nom> : service joint en HTTP
+#   url                adresse de base, privée obligatoire (démarrage refusé sinon)
+#   api_key_env        variable qui contient son jeton (envoyé en « Authorization: Bearer » s'il est défini ;
+#                      16 caractères au moins). Facultatif
+#   health             chemin du healthcheck (défaut /health), interrogé par GET /health de la passerelle
+#   connect_timeout_s  délai de connexion (défaut 5)
+#
+# tasks.<nom> : tâche publique (« service » ou « service.opération »)
+#   transport  rabbitmq (file llm_gateway.tasks.<tâche>, réponse dans llm_gateway.results.<tâche>) ou http
+#   latency    asynchrone ou temps_reel : délai d'attente avant 202 + job_id (JOBS__WAIT_TIMEOUT_*)
+#   service, path  (http) service déclaré ci-dessus et chemin de son endpoint
+#   format     (http) http (défaut) : le payload est le corps de la requête, la réponse HTTP est traduite
+#              (2xx : succeeded, résultat = corps ; sinon failed, erreur = `detail` du service) ;
+#              task_reply : enveloppe ServiceRequest (job_id, user_id, external_allowed, payload), réponse TaskReply
+#              (user_id obligatoire)
+#   timeout_s  (http) durée maximale de l'appel en secondes (défaut 300)
+#   wait_s     attente de la réponse par POST /v1/tasks avant de répondre 202 + job_id (défaut : JOBS__WAIT_TIMEOUT_*
+#              de la classe de latence, 30 s en temps réel, 60 s en asynchrone) ; au plus timeout_s
+#   external   (task_reply, temps réel) le service peut recevoir la permission du LLM externe (défaut false)
+
+services:
+  rag:
+    url: "${RAG__URL:-http://localhost:8001}"
+    api_key_env: RAG__API_KEY
+
+  reporting:
+    url: "${REPORTING__URL:-http://localhost:8003}"
+    api_key_env: REPORTING__API_KEY
+
+tasks:
+  # Indexation documentaire (asynchrone, file RabbitMQ) : payload {"id"}
+  indexation:
+    transport: rabbitmq
+    latency: asynchrone
+
+  # Chat RAG (temps réel) : payload {"scope", "scope_id", "message"}, user_id obligatoire
+  chat:
+    transport: http
+    service: rag
+    path: /v1/chat
+    latency: temps_reel
+    format: task_reply
+    external: true
+    timeout_s: 300
+    wait_s: 120
+
+  # Rapports (temps réel)
+  # payload {"id"} : points d'attention d'un projet, sans LLM
+  reporting.warnings:
+    transport: http
+    service: reporting
+    path: /v1/warnings
+    latency: temps_reel
+    timeout_s: 30
+
+  # payload {"type", "scope", "id"} : synthèse exécutive ou rapport narratif
+  reporting.report:
+    transport: http
+    service: reporting
+    path: /v1/reports
+    latency: temps_reel
+    timeout_s: 330
+    wait_s: 330
+
+  # payload {"scope", "id"} : synthèse des points d'attention
+  reporting.alerts_summary:
+    transport: http
+    service: reporting
+    path: /v1/alerts/summary
+    latency: temps_reel
+    timeout_s: 330
+    wait_s: 330
