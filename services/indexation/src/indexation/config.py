@@ -33,6 +33,9 @@ class StorageSettings(BaseModel):
     s3_endpoint: str | None = None  # ex. http://garage:3900
     s3_region: str = "garage"
     s3_bucket: str | None = None
+    # Dossier ajouté devant le chemin enregistré en base (ex. « private » : l'application range ses fichiers privés
+    # sous private/ dans le bucket, mais enregistre `path` sans ce dossier)
+    s3_prefix: str = ""
     s3_access_key: SecretStr | None = None
     s3_secret_key: SecretStr | None = None
     max_bytes: int = Field(default=200 * 1024 * 1024, gt=0)  # fichier plus gros : refusé
@@ -44,6 +47,8 @@ class StorageSettings(BaseModel):
             missing = [n for n in required if not getattr(self, n)]
             if missing:
                 raise ValueError(f"STORAGE__DRIVER=s3 mais configuration incomplète : {', '.join(missing)}")
+        if ".." in self.s3_prefix.split("/"):
+            raise ValueError("STORAGE__S3_PREFIX ne doit pas contenir « .. »")
         return self
 
 

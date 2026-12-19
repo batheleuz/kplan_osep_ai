@@ -146,7 +146,11 @@ Infrastructure de dev (`docker-compose.yml`, projet `osep-ia`) :
   `.env` racine), `rag` (port 8001 ; il attend que l'indexation soit saine, et la passerelle qu'il le soit),
   `reporting` (port 8003, LLM de l'Ollama du conteneur, base `OSEP_DB_*` : MySQL de l'application sur le réseau
   externe `kplan_default`, hôte `kplan-mysql-1` (son alias `mysql` est ambigu avec notre service), base `kplan` ;
-  `REPORTING_*` du `.env` racine). Ports
+  `REPORTING_*` du `.env` racine). **Collisions de noms sur `kplan_default`** (constatées le 2026-12-19) : kplan y
+  publie les alias `mysql`, `rabbitmq`, `qdrant`, `garage`, `redis`… ; un service branché sur ce réseau
+  (indexation, reporting) joint donc nos conteneurs par des alias propres : `osep-ia-rabbitmq`, `osep-ia-qdrant`
+  (le Garage et le MySQL visés sont bien ceux de kplan). Stockage S3 de l'application : fichiers sous `private/`
+  (`STORAGE_S3_PREFIX=private`), `path` de la table `document` sans ce dossier. Ports
   publiés sur 127.0.0.1, healthcheck `/health` pour tous. Leur configuration
   vient du `.env` racine (identifiants, `RAG_API_KEY`, `SEARCH_API_KEY`, `MYSQL_*_PASSWORD`, `LLM_BASE_URL`, `EMBEDDINGS_BASE_URL`, modèles, `EXTERNAL_LLM_*` :
   verrous pour la passerelle, modèle et clé pour le service rag) ; les `.env` des membres ne servent

@@ -118,3 +118,24 @@ def test_refus_definitifs(document_id, message):
 def test_base_injoignable_echec_passager():
     with pytest.raises(TransientError):
         get(1, port=1, connect_timeout_s=1)
+
+
+def test_prefixe_s3(tmp_path):
+    """La clé S3 = préfixe configuré + `path` enregistré en base (l'application range ses fichiers sous private/)."""
+    import asyncio
+
+    from indexation.config import StorageSettings
+    from indexation.storage import S3Storage
+
+    settings = StorageSettings(
+        driver="s3", s3_endpoint="http://localhost:3900", s3_bucket="osep", s3_access_key="a", s3_secret_key="s",
+        s3_prefix="private/",
+    )
+    storage = S3Storage(settings)
+    keys = []
+    storage._download = lambda key, _destination: keys.append(key)
+    asyncio.run(storage.download("/documents/project/PRJ-7-1/note.docx", tmp_path / "f"))
+    assert keys == ["private/documents/project/PRJ-7-1/note.docx"]
+    with pytest.raises(ValueError, match="S3_PREFIX"):
+        StorageSettings(driver="s3", s3_endpoint="x", s3_bucket="b", s3_access_key="a", s3_secret_key="s",
+                        s3_prefix="../autre")

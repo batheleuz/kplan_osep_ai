@@ -44,7 +44,8 @@ Résultat : `{"document_id", "related_to_object_type", "related_to_object_id", "
 
 0. **Lecture du document** (`documents.py`) dans la table `document` de la base OSEP (voir plus haut).
 1. **Téléchargement** (`storage.py`) : stockage privé, disque local ou S3/Garage selon `STORAGE__DRIVER` (objet
-   `path` du bucket `STORAGE__S3_BUCKET`, identifiants `STORAGE__S3_*` du service), copié dans un dossier temporaire
+   `<STORAGE__S3_PREFIX>/<path>` du bucket `STORAGE__S3_BUCKET` : l'application range ses fichiers sous `private/`
+   mais enregistre `path` sans ce dossier ; identifiants `STORAGE__S3_*` du service), copié dans un dossier temporaire
    supprimé à la fin. Chemin `..` refusé, taille limitée (`STORAGE__MAX_BYTES`).
 2. **Extraction** (`extraction.py`) : PDF avec `pdftotext` page par page, et OCR des pages sans texte (`pdftoppm`
    puis `tesseract -l fra`) ; images : OCR ; docx (paragraphes et tableaux), pptx (une page par diapositive),

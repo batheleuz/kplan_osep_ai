@@ -18,6 +18,11 @@ services:
   rabbitmq:
     image: rabbitmq:4.4.1-management
     hostname: rabbitmq  # nom de nœud stable : les données du volume restent valides d'un redémarrage à l'autre
+    networks:
+      default:
+        # Nom sans ambiguïté pour les services aussi branchés sur kplan_default, où « rabbitmq » désigne le RabbitMQ
+        # de kplan
+        aliases: [osep-ia-rabbitmq]
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?définir RABBITMQ_USER dans .env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?définir RABBITMQ_PASSWORD dans .env}
@@ -40,6 +45,9 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.20.2
+    networks:
+      default:
+        aliases: [osep-ia-qdrant]  # « qdrant » désigne le Qdrant de kplan sur kplan_default
     environment:
       # Vide en dev = pas d'authentification. En prod : une clé obligatoire.
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
@@ -140,7 +148,7 @@ services:
       SERVER__HOST: 0.0.0.0
       # Jeton de l'API, partagé avec le service rag (sa recherche)
       SERVER__API_KEY: ${SEARCH_API_KEY:-}
-      RABBITMQ__HOST: rabbitmq
+      RABBITMQ__HOST: osep-ia-rabbitmq  # alias : sur kplan_default, « rabbitmq » est le RabbitMQ de kplan
       RABBITMQ__USERNAME: ${RABBITMQ_USER:?définir RABBITMQ_USER dans .env}
       RABBITMQ__PASSWORD: ${RABBITMQ_PASSWORD:?définir RABBITMQ_PASSWORD dans .env}
       # Modèle d'embeddings du service (extraits et questions de la recherche)
@@ -151,6 +159,7 @@ services:
       STORAGE__S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
       STORAGE__S3_REGION: ${STORAGE_S3_REGION:-garage}
       STORAGE__S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE__S3_PREFIX: ${STORAGE_S3_PREFIX:-}
       STORAGE__S3_ACCESS_KEY: ${STORAGE_S3_ACCESS_KEY:-}
       STORAGE__S3_SECRET_KEY: ${STORAGE_S3_SECRET_KEY:-}
       # Base de l'application (table document, lecture seule) : même base et même utilisateur que le service de
@@ -161,7 +170,7 @@ services:
       OSEP_DB__PASSWORD: ${OSEP_DB_PASSWORD:-}
       OSEP_DB__DATABASE: ${OSEP_DB_NAME:-kplan}
       OBJECT_TYPES: '${INDEXATION_OBJECT_TYPES:-{"project":"project","program":"program"}}'
-      QDRANT__URL: http://qdrant:6333
+      QDRANT__URL: http://osep-ia-qdrant:6333  # alias : sur kplan_default, « qdrant » est le Qdrant de kplan
       QDRANT__API_KEY: ${QDRANT_API_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:

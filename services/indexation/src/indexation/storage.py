@@ -52,6 +52,7 @@ class S3Storage:
 
     def __init__(self, settings: StorageSettings) -> None:
         self.bucket = settings.s3_bucket
+        self.prefix = PurePosixPath(settings.s3_prefix.strip("/")) if settings.s3_prefix.strip("/") else None
         self.max_bytes = settings.max_bytes
         self.client = boto3.client(
             "s3",
@@ -80,7 +81,10 @@ class S3Storage:
             raise TransientError("Stockage S3 injoignable.") from e
 
     async def download(self, path: str, destination: Path) -> None:
-        await asyncio.to_thread(self._download, str(_relative_key(path)), destination)
+        key = _relative_key(path)
+        if self.prefix is not None:
+            key = self.prefix / key
+        await asyncio.to_thread(self._download, str(key), destination)
 
 
 def create_storage(settings: StorageSettings) -> DocumentStorage:
